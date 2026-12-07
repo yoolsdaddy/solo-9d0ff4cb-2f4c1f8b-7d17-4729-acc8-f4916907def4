@@ -1,0 +1,121 @@
+# 装机镜像下载网关 —— 本地一体化验证栈
+#
+#   docker compose up --build            # 启动 gateway + upstream-a + upstream-b
+#   docker compose --profile test run --rm selftest
+#
+# 宿主机自测（栈启动后）：
+#   python3 scripts/selftest.py
+#
+# 端口：
+#   gateway    http://127.0.0.1:8000   （POST /v1/download）
+#   upstream-a http://127.0.0.1:8081   （故障注入管理口 /admin/*）
+#   upstream-b http://127.0.0.1:8082
+
+services:
+  upstream-a:
+    build:
+      context: ./upstream
+    image: idg-mock-upstream:latest
+    container_name: idg-upstream-a
+    environment:
+      UPSTREAM_NAME: a
+      DATA_DIR: /data
+      IMAGE_PATH: demo.img
+      FIXTURE_SIZE_MB: "16"
+      MANIFEST_BLOCK_SIZE: "262144"
+      FAULT_BLOCK_SIZE: "262144"
+      LOG_LEVEL: INFO
+    volumes:
+      - upstream-a-data:/data
+    ports:
+      - "8081:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/admin/healthz', timeout=3)"]
+      interval: 3s
+      timeout: 5s
+      start_period: 10s
+      retries: 10
+
+  upstream-b:
+    build:
+      context: ./upstream
+    image: idg-mock-upstream:latest
+    container_name: idg-upstream-b
+    environment:
+      UPSTREAM_NAME: b
+      DATA_DIR: /data
+      IMAGE_PATH: demo.img
+      FIXTURE_SIZE_MB: "16"
+      MANIFEST_BLOCK_SIZE: "262144"
+      FAULT_BLOCK_SIZE: "262144"
+      LOG_LEVEL: INFO
+    volumes:
+      - upstream-b-data:/data
+    ports:
+      - "8082:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/admin/healthz', timeout=3)"]
+      interval: 3s
+      timeout: 5s
+      start_period: 10s
+      retries: 10
+
+  gateway:
+    build:
+      context: ./gateway
+    image: idg-gateway:latest
+    container_name: idg-gateway
+    depends_on:
+      upstream-a:
+        condition: service_healthy
+      upstream-b:
+        condition: service_healthy
+    environment:
+      UPSTREAM_URLS: http://upstream-a:8080,http://upstream-b:8080
+      UPSTREAM_NAMES: a,b
+      UPSTREAM_CONNECT_TIMEOUT: "5"
+      UPSTREAM_READ_TIMEOUT: "5"
+      UPSTREAM_WRITE_TIMEOUT: "5"
+      UPSTREAM_POOL_TIMEOUT: "5"
+      BLOCK_CHUNK_SIZE: "65536"
+      YIELD_CHUNK_SIZE: "65536"
+      MAX_BLOCK_SIZE: "67108864"
+      ATTEMPTS_PER_SOURCE: "1"
+      LOG_LEVEL: INFO
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 3s
+      timeout: 5s
+      start_period: 5s
+      retries: 10
+
+  # 容器内自测：docker compose --profile test run --rm selftest
+  selftest:
+    build:
+      context: ./gateway
+    image: idg-gateway:latest
+    profiles: ["test"]
+    container_name: idg-selftest
+    depends_on:
+      gateway:
+        condition: service_healthy
+    volumes:
+      - ./scripts:/tests:ro
+    command:
+      - python
+      - /tests/selftest.py
+      - --gateway
+      - http://gateway:8000
+      - --upstream-a
+      - http://upstream-a:8080
+      - --upstream-b
+      - http://upstream-b:8080
+      - --result-file
+      - /tmp/selftest-result.json
+    restart: "no"
+
+volumes:
+  upstream-a-data:
+  upstream-b-data:
