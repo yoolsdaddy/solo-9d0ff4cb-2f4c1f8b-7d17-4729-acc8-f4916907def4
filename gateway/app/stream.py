@@ -15,6 +15,7 @@ from collections.abc import AsyncIterator
 
 import httpx
 
+from .concurrency import ConcurrencyManager, TrafficClass
 from .config import Settings
 from .fetcher import BlockUnavailable, fetch_verified_block
 from .manifest import Manifest
@@ -30,6 +31,7 @@ async def stream_image(
     session: Session,
     manifest: Manifest,
     settings: Settings,
+    concurrency: ConcurrencyManager | None = None,
 ) -> AsyncIterator[bytes]:
     """Yield the raw image bytes for ``[manifest.offset, total_size)``.
 
@@ -45,7 +47,14 @@ async def stream_image(
     try:
         for block_index in range(first_block, manifest.n_blocks):
             block, source_name, elapsed_ms = await fetch_verified_block(
-                client, sources, manifest, block_index, settings, session
+                client,
+                sources,
+                manifest,
+                block_index,
+                settings,
+                session,
+                concurrency=concurrency,
+                traffic=TrafficClass.INSTALL,
             )
             log.debug(
                 "session=%s block=%d verified via %s in %dms (%d bytes)",

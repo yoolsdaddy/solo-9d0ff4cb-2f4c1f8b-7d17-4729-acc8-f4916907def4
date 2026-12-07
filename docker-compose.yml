@@ -1,13 +1,17 @@
 # 装机镜像下载网关 —— 本地一体化验证栈
 #
 #   docker compose up --build            # 启动 gateway + upstream-a + upstream-b
-#   docker compose --profile test run --rm selftest
+#   docker compose --profile test run --rm selftest             # 45 项装机/容错自测
+#   docker compose --profile test run --rm selftest-inspection  # 32 项修复清单巡检自测
+#   docker compose --profile test run --rm selftest-concurrency # 13 项调度器进程内自测
 #
 # 宿主机自测（栈启动后）：
 #   python3 scripts/selftest.py
+#   python3 scripts/selftest_inspection.py
+#   python3 scripts/selftest_concurrency.py
 #
 # 端口：
-#   gateway    http://127.0.0.1:8000   （POST /v1/download）
+#   gateway    http://127.0.0.1:8000   （POST /v1/download、POST /v1/inspections）
 #   upstream-a http://127.0.0.1:8081   （故障注入管理口 /admin/*）
 #   upstream-b http://127.0.0.1:8082
 
@@ -81,9 +85,41 @@ services:
       YIELD_CHUNK_SIZE: "65536"
       MAX_BLOCK_SIZE: "67108864"
       ATTEMPTS_PER_SOURCE: "1"
+      # 巡检与装机共用的每路上游回源并发上限；也可按源覆盖，如 "a:2,b:4"
+      UPSTREAM_MAX_CONCURRENCY: "2"
+      # 单次巡检内部同时校验的块数（仍受每路上限约束）
+      INSPECTION_CONCURRENCY: "4"
+      INSPECTION_MAX: "128"
       LOG_LEVEL: INFO
     ports:
       - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 3s
+      timeout: 5s
+      start_period: 5s
+      retries: 10
+
+  # 紧限网关：a 路仅 1 个回源名额、读超时 2s，专供“巡检让位给装机”的确定性自测
+  gateway-tight:
+    build:
+      context: ./gateway
+    image: idg-gateway:latest
+    container_name: idg-gateway-tight
+    depends_on:
+      upstream-a:
+        condition: service_healthy
+      upstream-b:
+        condition: service_healthy
+    environment:
+      UPSTREAM_URLS: http://upstream-a:8080,http://upstream-b:8080
+      UPSTREAM_NAMES: a,b
+      UPSTREAM_READ_TIMEOUT: "2"
+      UPSTREAM_MAX_CONCURRENCY_PER_SOURCE: "a:1,b:2"
+      INSPECTION_CONCURRENCY: "4"
+      LOG_LEVEL: INFO
+    ports:
+      - "8001:8000"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
       interval: 3s
@@ -114,6 +150,53 @@ services:
       - http://upstream-b:8080
       - --result-file
       - /tmp/selftest-result.json
+    restart: "no"
+
+  # 修复清单巡检端到端自测（需要紧限网关做让位场景）
+  selftest-inspection:
+    build:
+      context: ./gateway
+    image: idg-gateway:latest
+    profiles: ["test"]
+    container_name: idg-selftest-inspection
+    depends_on:
+      gateway:
+        condition: service_healthy
+      gateway-tight:
+        condition: service_healthy
+    volumes:
+      - ./scripts:/tests:ro
+    command:
+      - python
+      - /tests/selftest_inspection.py
+      - --gateway
+      - http://gateway:8000
+      - --gateway-tight
+      - http://gateway-tight:8000
+      - --upstream-a
+      - http://upstream-a:8080
+      - --upstream-b
+      - http://upstream-b:8080
+      - --result-file
+      - /tmp/selftest-inspection-result.json
+    restart: "no"
+
+  # 并发调度器进程内确定性自测（无网络，只跑网关代码）
+  selftest-concurrency:
+    build:
+      context: ./gateway
+    image: idg-gateway:latest
+    profiles: ["test"]
+    container_name: idg-selftest-concurrency
+    volumes:
+      - ./scripts:/tests:ro
+      - ./gateway:/gateway:ro
+    working_dir: /gateway
+    command:
+      - python
+      - /tests/selftest_concurrency.py
+      - --result-file
+      - /tmp/selftest-concurrency-result.json
     restart: "no"
 
 volumes:

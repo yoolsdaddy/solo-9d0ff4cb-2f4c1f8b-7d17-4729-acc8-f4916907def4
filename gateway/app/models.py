@@ -28,7 +28,3 @@ class DownloadRequest(BaseModel):
             data = dict(data)
             data["image_path"] = data["image"]
         return data
-
-
-class CreateSessionRequest(DownloadRequest):
-    """Same manifest; used by the explicit session API."""
